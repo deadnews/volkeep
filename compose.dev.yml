@@ -4,6 +4,7 @@ services:
   volkeep:
     build: .
     container_name: volkeep
+    restart: no
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges]
@@ -32,7 +33,7 @@ services:
   sample:
     image: busybox:musl
     container_name: volkeep-sample
-    restart: unless-stopped
+    restart: no
     command: sh -c "date > /data/log; trap exit TERM; sleep infinity & wait"
     volumes:
       - data:/data:rw
@@ -43,7 +44,7 @@ services:
   postgres:
     image: postgres:18-alpine
     container_name: volkeep-postgres
-    restart: unless-stopped
+    restart: no
     volumes:
       - pgdata:/var/lib/postgresql:rw
       - pgdump:/dump:rw
@@ -59,7 +60,7 @@ services:
   dsproxy:
     image: wollomatic/socket-proxy:1
     container_name: volkeep-dsproxy
-    restart: unless-stopped
+    restart: no
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges]
