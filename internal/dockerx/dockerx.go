@@ -8,18 +8,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/docker/docker/api/types/strslice"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
 )
 
 // Client wraps the Docker SDK client.
@@ -27,7 +23,7 @@ type Client struct{ api *client.Client }
 
 // New connects using standard env vars (DOCKER_HOST etc.) with API negotiation.
 func New() (*Client, error) {
-	c, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	c, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("new client: %w", err)
 	}
@@ -54,11 +50,12 @@ type Container struct {
 
 // ListLabeled returns all containers carrying labelKey=true.
 func (c *Client) ListLabeled(ctx context.Context, labelKey string) ([]Container, error) {
-	args := filters.NewArgs(filters.Arg("label", labelKey+"=true"))
-	raw, err := c.api.ContainerList(ctx, container.ListOptions{All: true, Filters: args})
+	f := client.Filters{}.Add("label", labelKey+"=true")
+	res, err := c.api.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
+	raw := res.Items
 
 	out := make([]Container, 0, len(raw))
 	for i := range raw {
@@ -77,7 +74,7 @@ func (c *Client) ListLabeled(ctx context.Context, labelKey string) ([]Container,
 		out = append(out, Container{
 			ID:      r.ID,
 			Name:    name,
-			Running: r.State == "running",
+			Running: r.State == container.StateRunning,
 			Labels:  r.Labels,
 			Volumes: vols,
 		})
@@ -100,7 +97,7 @@ func isAnonVolume(name string) bool {
 
 // Stop stops a running container by ID.
 func (c *Client) Stop(ctx context.Context, id string) error {
-	if err := c.api.ContainerStop(ctx, id, container.StopOptions{}); err != nil {
+	if _, err := c.api.ContainerStop(ctx, id, client.ContainerStopOptions{}); err != nil {
 		return fmt.Errorf("stop %s: %w", id, err)
 	}
 	return nil
@@ -108,7 +105,7 @@ func (c *Client) Stop(ctx context.Context, id string) error {
 
 // Start starts a previously-stopped container.
 func (c *Client) Start(ctx context.Context, id string) error {
-	if err := c.api.ContainerStart(ctx, id, container.StartOptions{}); err != nil {
+	if _, err := c.api.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("start %s: %w", id, err)
 	}
 	return nil
@@ -116,7 +113,7 @@ func (c *Client) Start(ctx context.Context, id string) error {
 
 // Exec runs argv inside a running container and waits for it to finish.
 func (c *Client) Exec(ctx context.Context, id string, argv []string) (RunResult, error) {
-	exec, err := c.api.ContainerExecCreate(ctx, id, container.ExecOptions{
+	exec, err := c.api.ExecCreate(ctx, id, client.ExecCreateOptions{
 		Cmd:          argv,
 		AttachStdout: true,
 		AttachStderr: true,
@@ -125,7 +122,7 @@ func (c *Client) Exec(ctx context.Context, id string, argv []string) (RunResult,
 		return RunResult{ExitCode: -1}, fmt.Errorf("exec create %s: %w", id, err)
 	}
 
-	resp, err := c.api.ContainerExecAttach(ctx, exec.ID, container.ExecAttachOptions{})
+	resp, err := c.api.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
 	if err != nil {
 		return RunResult{ExitCode: -1}, fmt.Errorf("exec attach %s: %w", id, err)
 	}
@@ -139,7 +136,7 @@ func (c *Client) Exec(ctx context.Context, id string, argv []string) (RunResult,
 
 	// Stream EOF can precede the daemon recording the exit code.
 	for {
-		ins, err := c.api.ContainerExecInspect(ctx, exec.ID)
+		ins, err := c.api.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
 		if err != nil {
 			return RunResult{ExitCode: -1, Logs: buf.String()},
 				fmt.Errorf("exec inspect %s: %w", id, err)
@@ -177,15 +174,17 @@ func (c *Client) Run(ctx context.Context, spec *RunSpec) (RunResult, error) {
 	cfg := &container.Config{Image: spec.Image, Cmd: spec.Args, Env: spec.Env}
 	hostCfg := &container.HostConfig{
 		Mounts:      spec.Mounts,
-		CapDrop:     strslice.StrSlice{"ALL"},
-		CapAdd:      strslice.StrSlice{"DAC_READ_SEARCH"},
+		CapDrop:     []string{"ALL"},
+		CapAdd:      []string{"DAC_READ_SEARCH"},
 		SecurityOpt: []string{"no-new-privileges"},
 	}
 	if spec.Name != "" {
 		// A crashed run can strand a same-named container.
-		_ = c.api.ContainerRemove(ctx, spec.Name, container.RemoveOptions{Force: true})
+		_, _ = c.api.ContainerRemove(ctx, spec.Name, client.ContainerRemoveOptions{Force: true})
 	}
-	resp, err := c.api.ContainerCreate(ctx, cfg, hostCfg, nil, nil, spec.Name)
+	resp, err := c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: cfg, HostConfig: hostCfg, Name: spec.Name,
+	})
 	if err != nil {
 		return RunResult{ExitCode: -1}, fmt.Errorf("create worker: %w", err)
 	}
@@ -193,22 +192,24 @@ func (c *Client) Run(ctx context.Context, spec *RunSpec) (RunResult, error) {
 	defer func() {
 		rmCtx := context.WithoutCancel(ctx)
 		// Graceful stop lets restic release its repo lock before force-removal.
-		_ = c.api.ContainerStop(rmCtx, id, container.StopOptions{Signal: "SIGINT"})
-		_ = c.api.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true})
+		_, _ = c.api.ContainerStop(rmCtx, id, client.ContainerStopOptions{Signal: "SIGINT"})
+		_, _ = c.api.ContainerRemove(rmCtx, id, client.ContainerRemoveOptions{Force: true})
 	}()
 
-	if err := c.api.ContainerStart(ctx, id, container.StartOptions{}); err != nil {
+	if _, err := c.api.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
 		return RunResult{ExitCode: -1}, fmt.Errorf("start worker: %w", err)
 	}
 
 	logs, logErr := c.collectLogs(ctx, id)
 
-	statusCh, errCh := c.api.ContainerWait(ctx, id, container.WaitConditionNotRunning)
+	wait := c.api.ContainerWait(ctx, id, client.ContainerWaitOptions{
+		Condition: container.WaitConditionNotRunning,
+	})
 	select {
-	case err := <-errCh:
+	case err := <-wait.Error:
 		return RunResult{ExitCode: -1, Logs: logs},
 			errors.Join(fmt.Errorf("wait worker: %w", err), logErr)
-	case s := <-statusCh:
+	case s := <-wait.Result:
 		if logErr != nil {
 			slog.Warn("Failed to collect worker logs", "error", logErr)
 		}
@@ -226,19 +227,19 @@ func (c *Client) HasImage(ctx context.Context, ref string) bool {
 
 // Pull fetches an image, blocking until the transfer completes.
 func (c *Client) Pull(ctx context.Context, ref string) error {
-	r, err := c.api.ImagePull(ctx, ref, image.PullOptions{})
+	r, err := c.api.ImagePull(ctx, ref, client.ImagePullOptions{})
 	if err != nil {
 		return fmt.Errorf("pull %s: %w", ref, err)
 	}
-	defer func() { _ = r.Close() }()
-	if _, err := io.Copy(io.Discard, r); err != nil {
-		return fmt.Errorf("pull %s: drain: %w", ref, err)
+	// Wait also surfaces errors the daemon reports mid-stream.
+	if err := r.Wait(ctx); err != nil {
+		return fmt.Errorf("pull %s: %w", ref, err)
 	}
 	return nil
 }
 
 func (c *Client) collectLogs(ctx context.Context, id string) (string, error) {
-	r, err := c.api.ContainerLogs(ctx, id, container.LogsOptions{
+	r, err := c.api.ContainerLogs(ctx, id, client.ContainerLogsOptions{
 		ShowStdout: true, ShowStderr: true, Follow: true,
 	})
 	if err != nil {

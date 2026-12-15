@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/docker/docker/api/types/mount"
+	"github.com/moby/moby/api/types/mount"
 
 	"github.com/deadnews/volkeep/internal/dockerx"
 	"github.com/deadnews/volkeep/internal/label"
