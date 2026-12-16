@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.5](https://github.com/deadnews/volkeep/compare/v0.2.4...v0.2.5) - 2026-12-16
+
+### Bug fixes
+
+- _(discover)_ prefer running containers when claiming shared volumes - ([e2f419c](https://github.com/deadnews/volkeep/commit/e2f419c7c42e49726d4e4204bef11fe1ffdb8a8e))
+
+### Refactor
+
+- _(dockerx)_ migrate from `docker/docker` to `moby/moby/client` - ([afead7a](https://github.com/deadnews/volkeep/commit/afead7acef3a0570707f7802680656267f711bf5))
+
+### Chores
+
+- _(goreleaser)_ drop the changelog from release notes - ([31d8daa](https://github.com/deadnews/volkeep/commit/31d8daaedbd5618fab0b1ea57a3dd1d681d9b83e))
+- _(make)_ run `govulncheck` after updating deps - ([037a3be](https://github.com/deadnews/volkeep/commit/037a3be810fb2d6414b3f0ce85a6b180854b3d70))
+- set `restart: no` on dev services - ([f2dc1ef](https://github.com/deadnews/volkeep/commit/f2dc1efcd37531c17041ec3d4a755eab867134ab))
+
 ## [0.2.4](https://github.com/deadnews/volkeep/compare/v0.2.3...v0.2.4) - 2026-11-16
 
 ### Bug fixes
