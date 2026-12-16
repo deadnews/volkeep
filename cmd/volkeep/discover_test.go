@@ -94,7 +94,8 @@ func TestDiscover_SharedVolumeGoesToHookedContainer(t *testing.T) {
 			Volumes: []string{"pgdump", "app_data"},
 		},
 		{
-			Name: "postgres",
+			Name:    "postgres",
+			Running: true,
 			Labels: map[string]string{
 				"volkeep.enable":   "true",
 				"volkeep.volumes":  "pgdump",
@@ -112,17 +113,65 @@ func TestDiscover_SharedVolumeGoesToHookedContainer(t *testing.T) {
 	assert.NotContains(t, logBuf.String(), "level=WARN", "no hook was lost")
 }
 
+func TestDiscover_SharedVolumeGoesToRunningHookedContainer(t *testing.T) {
+	t.Parallel()
+
+	hooks := map[string]string{
+		"volkeep.enable":   "true",
+		"volkeep.volumes":  "pgdump",
+		"volkeep.exec-pre": "pg_dump -f /dump/db.dump app",
+	}
+	containers := []dockerx.Container{
+		{Name: "postgres-run-1", Labels: hooks, Volumes: []string{"pgdump"}},
+		{Name: "postgres", Running: true, Labels: hooks, Volumes: []string{"pgdump"}},
+	}
+	got, _ := discover(containers, 7)
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "postgres", got[0].Container.Name,
+		"the running container wins over a stopped copy listed first")
+}
+
+func TestDiscover_SharedVolumeSkipsStoppedHookedContainer(t *testing.T) {
+	t.Parallel()
+
+	containers := []dockerx.Container{
+		{
+			Name: "postgres",
+			Labels: map[string]string{
+				"volkeep.enable":   "true",
+				"volkeep.volumes":  "pgdump",
+				"volkeep.exec-pre": "pg_dump -f /dump/db.dump app",
+			},
+			Volumes: []string{"pgdump"},
+		},
+		{
+			Name:    "app",
+			Running: true,
+			Labels:  map[string]string{"volkeep.enable": "true"},
+			Volumes: []string{"pgdump"},
+		},
+	}
+	got, _ := discover(containers, 7)
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "app", got[0].Container.Name,
+		"a plain container backs up what a stopped exec container would fail")
+}
+
 func TestDiscover_SharedVolumeLosingExecWarns(t *testing.T) {
 	logBuf := captureLogs(t)
 
 	containers := []dockerx.Container{
 		{
 			Name:    "app",
+			Running: true,
 			Labels:  map[string]string{"volkeep.enable": "true", "volkeep.stop": "true"},
 			Volumes: []string{"pgdump", "app_data"},
 		},
 		{
-			Name: "postgres",
+			Name:    "postgres",
+			Running: true,
 			Labels: map[string]string{
 				"volkeep.enable":   "true",
 				"volkeep.volumes":  "pgdump",
@@ -135,7 +184,7 @@ func TestDiscover_SharedVolumeLosingExecWarns(t *testing.T) {
 
 	require.Len(t, got, 1)
 	assert.Empty(t, got[0].Exec, "the first hooked container won the volume, so no dump runs")
-	assert.Contains(t, logBuf.String(), "Shared volume backed up without this container's exec and stop")
+	assert.Contains(t, logBuf.String(), "Shared volume claimed by another container")
 	assert.Contains(t, logBuf.String(), "claimed_by=app")
 }
 

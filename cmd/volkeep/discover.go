@@ -22,7 +22,7 @@ type Group struct {
 
 // discover resolves labeled containers into backup groups and the volumes of invalid ones.
 func discover(containers []dockerx.Container, defaultRetention int) (groups []Group, skipped []string) {
-	var hooked, plain []Group
+	var hooked, plain, stopped []Group
 	for _, c := range containers {
 		spec, err := label.Parse(c.Labels)
 		if err != nil {
@@ -45,15 +45,19 @@ func discover(containers []dockerx.Container, defaultRetention int) (groups []Gr
 			RetentionDays: cmp.Or(spec.RetentionDays, defaultRetention),
 			Stop:          spec.Stop,
 		}
-		if g.hooked() {
+		switch {
+		case g.hooked() && c.Running:
 			hooked = append(hooked, g)
-		} else {
+		case g.hooked():
+			stopped = append(stopped, g)
+		default:
 			plain = append(plain, g)
 		}
 	}
 
-	// Hooked groups claim first, so a shared volume keeps its exec or stop.
-	candidates := slices.Concat(hooked, plain)
+	// Running hooked groups claim first, so a shared volume keeps its exec or stop.
+	// Stopped hooked groups claim last: their exec can't run and their stop is a no-op.
+	candidates := slices.Concat(hooked, plain, stopped)
 	groups = make([]Group, 0, len(candidates))
 	claimed := make(map[string]string)
 	for i := range candidates {
@@ -63,7 +67,7 @@ func discover(containers []dockerx.Container, defaultRetention int) (groups []Gr
 			if owner, dup := claimed[name]; dup {
 				if g.hooked() {
 					slog.Warn(
-						"Shared volume backed up without this container's exec and stop",
+						"Shared volume claimed by another container; this container's hooks won't cover it",
 						"volume", name, "container", g.Container.Name, "claimed_by", owner)
 				}
 				continue

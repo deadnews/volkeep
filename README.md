@@ -43,6 +43,8 @@ volumes:
 
 - Bind mounts and anonymous volumes are skipped.
 - Snapshots are tagged with the full volume name.
+- Stopped containers are backed up too.
+  - With `volkeep.exec-pre`, their backup fails.
 
 ## Configuration
 
